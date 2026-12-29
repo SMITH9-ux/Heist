@@ -47,7 +47,7 @@ n[24] = make("ImageLabel", n[20], {Name = "LogoImg", Size = u2(1, -4, 1, -4), Po
 n[25] = make("TextButton", n[20], {Name = "RestoreBtn", Size = u2(1, 0, 1, 0), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, ZIndex = 10})
 n[26] = make("TextLabel", n[16], {Size = u2(1, -160, 0, 18), Position = u2(0, 50, 0, 6), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, Text = "SM HUB", TextColor3 = rgb(255, 245, 245), TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left})
 n[27] = make("UIGradient", n[26], {Rotation = 0, Color = ColorSequence.new({kp(0, rgb(120, 230, 230)), kp(0.5, rgb(255, 255, 255)), kp(1, rgb(220, 180, 255))}), Offset = Vector2.new(-0.55, 0)})
-n[28] = make("TextLabel", n[16], {Size = u2(1, -160, 0, 14), Position = u2(0, 50, 0, 25), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, Text = "👑 SMITH", TextColor3 = rgb(220, 160, 50), TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left})
+n[28] = make("TextLabel", n[16], {Size = u2(1, -160, 0, 14), Position = u2(0, 50, 0, 25), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, Text = "👑 SMITH 👑", TextColor3 = rgb(220, 160, 50), TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left})
 n[29] = make("Frame", n[16], {Name = "HeaderControls", Size = u2(0, 58, 1, 0), Position = u2(1, -64, 0, 0), BackgroundTransparency = 1, ZIndex = 20})
 n[30] = make("TextButton", n[29], {Size = u2(0, 26, 0, 26), BackgroundColor3 = rgb(28, 10, 20), BorderSizePixel = 0, Font = Enum.Font.GothamBold, Text = "—", TextColor3 = rgb(220, 160, 180), TextSize = 11, AutoButtonColor = false, ZIndex = 21, Name = "MinimizeButton", Position = u2(0, 0, 0.5, -13), Active = true, Selectable = true})
 n[31] = make("UICorner", n[30], {CornerRadius = UDim.new(0, 6)})
