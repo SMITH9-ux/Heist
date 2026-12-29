@@ -620,7 +620,7 @@ local S = {
     MinStage = 1,
     MaxStage = TOTAL,
     Capacity = 1,
-    Delay = 0.12,
+    Delay = 0.06,
     HoldTime = 0.05,
     SellWait = 0.25,
 
@@ -1174,7 +1174,7 @@ local function placeAll(n)
     if not PlaceBestLuck then return end
     for _ = 1, math.max(n, 1) do
         fire(PlaceBestLuck)
-        task.wait(0.1)
+        task.wait(0.05)
     end
 end
 
@@ -1190,13 +1190,16 @@ local function returnToBase()
                 end
             end)
         end)
+        local from = hrp and hrp.Position
         local t0 = os.clock()
-        while os.clock() - t0 < 1.0 do
+        while os.clock() - t0 < 0.5 do
             hrp = root()
             if hrp and S.BasePos and (hrp.Position - S.BasePos.Position).Magnitude < 40 then
                 return true
             end
-            task.wait(0.06)
+            -- sudah diteleport server tapi jauh dari base tersimpan: langsung lanjut
+            if hrp and from and (hrp.Position - from).Magnitude > 20 then break end
+            task.wait(0.03)
         end
     end
     if S.BasePos then
@@ -1209,7 +1212,7 @@ end
 local function waitBanked(timeout)
     local t0 = os.clock()
     while carriedCount() > 0 and os.clock() - t0 < (timeout or 8) do
-        task.wait(0.1)
+        task.wait(0.05)
     end
     return carriedCount() == 0
 end
@@ -1414,7 +1417,7 @@ local function standAndBreak(n, hits, force)
         if r and (r.Position - pos).Magnitude > 8 then
             moveTo(CFrame.new(pos))
         end
-        task.wait(0.2)
+        task.wait(0.1)
     end
     return "timeout"
 end
@@ -1599,7 +1602,7 @@ local function pickup(t)
         end
         reason = tostring(res)
         setStatus(string.format("Ulang %s (%d/%d): %s", tostring(t.key or "?"), attempt, PICKUP_TRIES, reason))
-        task.wait(0.12)
+        task.wait(0.06)
     end
     return false, reason
 end
@@ -1703,7 +1706,7 @@ local function loot(upTo)
         if banked > 0 then
             setStatus("Placing best items...")
             placeAll(banked)
-            task.wait(0.3)
+            task.wait(0.15)
         end
         return banked
     end
@@ -1805,102 +1808,107 @@ local function econTick()
     if S.AutoRebirth then pcall(doRebirth, d) end
 end
 
--- Auto Fuse
-local FUSE_DELAY = 0.8
-local IGNORE_NAMES = {}
+-- Auto Fuse (baca inventory data, bukan Tool di Backpack)
+local FUSE_DELAY = 1 -- detik antar pengulangan
 local fuseThread = nil
+local fuseMode = 1
+local fuseSkip = {} -- grup yang gagal, dicoba lagi nanti
 
-local function getFuseItems()
-    local items = {}
-    local backpack = LP:FindFirstChildOfClass("Backpack")
-
-    if backpack then
-        for _, obj in ipairs(backpack:GetChildren()) do
-            if obj:IsA("Tool") then
-                local itemId = obj:GetAttribute("Id")
-                    or obj:GetAttribute("UUID")
-                    or obj:GetAttribute("ItemId")
-                    or obj.Name
-                local itemName = obj:GetAttribute("ItemName")
-                    or obj:GetAttribute("Name")
-                    or obj.Name
-
-                table.insert(items, {
-                    id = itemId,
-                    name = tostring(itemName),
-                })
-            end
+local function findTripleGroup()
+    local grouped = {}
+    for _, it in ipairs(inventoryItems()) do
+        -- isSellable melewati item Favorite dan Exclusive
+        if it.Key and isSellable(it) then
+            local name = tostring(it.Key) .. " | " .. tostring(it.Variant or "Normal")
+            grouped[name] = grouped[name] or {}
+            table.insert(grouped[name], tostring(it.UUID))
         end
     end
-
-    return items
+    for name, ids in pairs(grouped) do
+        if #ids >= 3 and os.clock() >= (fuseSkip[name] or 0) then
+            return name, {ids[1], ids[2], ids[3]}
+        end
+    end
+    return nil
 end
 
-local function findTripleGroups(items)
-    local grouped = {}
+local function sendFuse(...)
+    local okType, isEvent = pcall(function() return FuseItems:IsA("RemoteEvent") end)
+    if okType and isEvent then
+        return fire(FuseItems, ...), nil
+    end
+    if FuseItems.InvokeServer then
+        return invoke(FuseItems, ...)
+    end
+    return fire(FuseItems, ...), nil
+end
 
-    for _, item in ipairs(items) do
-        if not IGNORE_NAMES[item.name] then
-            grouped[item.name] = grouped[item.name] or {}
-            table.insert(grouped[item.name], item)
+local function fuseDone(ids)
+    local used = {}
+    for _, id in ipairs(ids) do used[id] = true end
+    local t0 = os.clock()
+    repeat
+        for _, it in ipairs(inventoryItems()) do
+            used[tostring(it.UUID)] = nil
+        end
+        local left = 0
+        for _ in pairs(used) do left += 1 end
+        if left == 0 then return true end
+        for _, id in ipairs(ids) do used[id] = true end
+        task.wait(0.1)
+    until os.clock() - t0 >= 1
+    return false
+end
+
+-- Cek ulang: benar kalau ketiga item sudah hilang dari inventory
+local function isGone(ids)
+    local have = {}
+    for _, it in ipairs(inventoryItems()) do have[tostring(it.UUID)] = true end
+    return not (have[ids[1]] or have[ids[2]] or have[ids[3]])
+end
+
+local function fuseOnce()
+    if not pData() then return end
+    local name, ids = findTripleGroup()
+    if not name then return end
+
+    local lastResult
+    for k = 0, 1 do
+        if not S.AutoFuse then return end
+        local mode = (fuseMode - 1 + k) % 2 + 1
+        local ok, result
+        if mode == 1 then
+            ok, result = sendFuse(ids)
+        else
+            ok, result = sendFuse(ids[1], ids[2], ids[3])
+        end
+        lastResult = result
+        fuseDone(ids)
+        if isGone(ids) then
+            fuseMode = mode
+            notify("Auto Fuse", "Berhasil: " .. name)
+            return
         end
     end
-
-    local candidates = {}
-    for name, list in pairs(grouped) do
-        if #list >= 3 then
-            table.insert(candidates, {
-                name = name,
-                count = #list,
-                ids = { list[1].id, list[2].id, list[3].id },
-            })
-        end
-    end
-
-    table.sort(candidates, function(a, b)
-        return a.count > b.count
-    end)
-
-    return candidates
+    fuseSkip[name] = os.clock() + 30
+    warn("[AutoFuse] Gagal: " .. name .. " | jawaban server: " .. tostring(lastResult))
+    notify("Auto Fuse", "Gagal: " .. name .. " (" .. tostring(lastResult) .. ")")
 end
 
 local function startAutoFuse()
     if fuseThread then return end
-    fuseThread = Gui:Spawn(function()
-        print("[AutoFuse] Aktif.")
+    if not FuseItems then
+        notify("Auto Fuse", "Remote FuseItems tidak ditemukan")
+        return
+    end
+    fuseThread = true
+    Gui:Spawn(function()
         while Gui.Alive and S.AutoFuse do
-            if not FuseItems then
-                warn("[AutoFuse] Remote FuseItems tidak ditemukan.")
-                notify("Auto Fuse", "Remote FuseItems tidak ditemukan")
-                S.AutoFuse = false
-                break
-            end
-
-            local groups = findTripleGroups(getFuseItems())
-            if #groups == 0 then
-                warn("[AutoFuse] Tidak ada 3 item sama. Menunggu...")
-                task.wait(math.max(FUSE_DELAY, 1.0))
-            else
-                local target = groups[1]
-                print(string.format("[AutoFuse] Fusing %s (x%d -> pakai 3)", target.name, target.count))
-
-                local ok, result = invoke(FuseItems, {
-                    target.ids[1],
-                    target.ids[2],
-                    target.ids[3],
-                })
-
-                if ok then
-                    print("[AutoFuse] Berhasil:", result or "OK")
-                else
-                    warn("[AutoFuse] Error:", result)
-                end
-
-                task.wait(FUSE_DELAY)
-            end
+            local ok, err = pcall(fuseOnce)
+            if not ok then warn("[AutoFuse] Error: " .. tostring(err)) end
+            task.wait(FUSE_DELAY)
         end
         fuseThread = nil
-        print("[AutoFuse] Dihentikan.")
     end)
 end
 
