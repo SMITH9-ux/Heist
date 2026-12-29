@@ -620,9 +620,9 @@ local S = {
     MinStage = 1,
     MaxStage = TOTAL,
     Capacity = 1,
-    Delay = 0.06,
-    HoldTime = 0.05,
-    SellWait = 0.25,
+    Delay = 0.05,
+    HoldTime = 0.03,
+    SellWait = 0.1,
 
     MoveMode = "Instant",
     TweenSpeed = 60,
@@ -634,9 +634,10 @@ local S = {
 
     PlaceMode = 1,
     SellMode = 1,
+    FuseMode = 1,
 }
 
-local Blacklist = {Arms = {}, Pickup = {}, Upgrades = {}, Plot = 0, Rebirth = 0}
+local Blacklist = {Arms = {}, Pickup = {}, Upgrades = {}, Fuse = {}, Plot = 0, Rebirth = 0}
 local BrokenCount = 0
 local brokenStages = {}
 local doorSnapshots = {}
@@ -739,7 +740,7 @@ local function moveTo(cf)
             hrp.AssemblyLinearVelocity = Vector3.zero
             hrp.CFrame = cf
         end)
-        task.wait(0.05)
+        task.wait(0.02)
         return true
     end
     local dist = (hrp.Position - cf.Position).Magnitude
@@ -1190,15 +1191,12 @@ local function returnToBase()
                 end
             end)
         end)
-        local from = hrp and hrp.Position
         local t0 = os.clock()
-        while os.clock() - t0 < 0.5 do
+        while os.clock() - t0 < 0.45 do
             hrp = root()
             if hrp and S.BasePos and (hrp.Position - S.BasePos.Position).Magnitude < 40 then
                 return true
             end
-            -- sudah diteleport server tapi jauh dari base tersimpan: langsung lanjut
-            if hrp and from and (hrp.Position - from).Magnitude > 20 then break end
             task.wait(0.03)
         end
     end
@@ -1211,7 +1209,7 @@ end
 
 local function waitBanked(timeout)
     local t0 = os.clock()
-    while carriedCount() > 0 and os.clock() - t0 < (timeout or 8) do
+    while carriedCount() > 0 and os.clock() - t0 < (timeout or 4) do
         task.wait(0.05)
     end
     return carriedCount() == 0
@@ -1376,8 +1374,8 @@ end
 
 local function waitSold(timeout)
     local t0 = os.clock()
-    while sellableCount() > 0 and os.clock() - t0 < (timeout or 8) do
-        task.wait(0.1)
+    while sellableCount() > 0 and os.clock() - t0 < (timeout or 4) do
+        task.wait(0.05)
     end
     return sellableCount() == 0
 end
@@ -1385,7 +1383,7 @@ end
 local function sellAndWait()
     setStatus("Selling items...")
     sellAll()
-    local done = waitSold(10)
+    local done = waitSold(4)
     if done then
         setStatus("Sold. Continuing auto farm...")
         notify("Sell", "All sold, continuing farm")
@@ -1405,9 +1403,9 @@ local function standAndBreak(n, hits, force)
     doorSnapshots[n] = base
     local sig = BrokenCount
     moveTo(CFrame.new(pos))
-    local limit = hits * (DoorCfg.SwingInterval or 0.5) + (DoorCfg.HitDelay or 0.25) + 4
+    local limit = hits * (DoorCfg.SwingInterval or 0.5) + (DoorCfg.HitDelay or 0.25) + 1.5
     local t0 = os.clock()
-    if force then limit = hits * (DoorCfg.SwingInterval or 0.5) + (DoorCfg.HitDelay or 0.25) + 1.5 end
+    if force then limit = hits * (DoorCfg.SwingInterval or 0.5) + (DoorCfg.HitDelay or 0.25) + 0.8 end
     while S.AutoStage and os.clock() - t0 < limit do
         if BrokenCount > sig or (not force and isBroken(door, base)) then
             brokenStages[n] = true
@@ -1417,7 +1415,7 @@ local function standAndBreak(n, hits, force)
         if r and (r.Position - pos).Magnitude > 8 then
             moveTo(CFrame.new(pos))
         end
-        task.wait(0.1)
+        task.wait(0.08)
     end
     return "timeout"
 end
@@ -1509,7 +1507,7 @@ local function waitPrompt(pos, timeout)
     repeat
         local prompt = stealPrompt(pos)
         if prompt then return prompt end
-        task.wait(0.1)
+        task.wait(0.05)
     until os.clock() - t0 >= timeout
     return nil
 end
@@ -1529,7 +1527,7 @@ end
 local function bankTrip()
     setStatus("Tas " .. tripCount .. "/" .. bagLimit() .. ", balik ke base...")
     if not returnToBase() then return 0 end
-    waitBanked(10)
+    waitBanked(4)
     local banked = tripCount
     tripCount = 0
     return banked
@@ -1541,7 +1539,7 @@ local function pressPrompt(prompt, hold)
         task.wait(math.max(hold or 0, prompt.HoldDuration) + 0.05)
         prompt:InputHoldEnd()
     end)
-    task.wait(0.12)
+    task.wait(0.06)
     -- Cadangan kalau tombol masih ada (butuh dukungan executor)
     if fireproximityprompt and prompt.Parent and prompt.Enabled then
         pcall(fireproximityprompt, prompt)
@@ -1576,7 +1574,7 @@ local function pickup(t)
     for attempt = 1, PICKUP_TRIES do
         -- Tunggu animasi pukul pintu dll. selesai
         local busyStart = os.clock()
-        while S.Run and isBusy() and os.clock() - busyStart < 10 do task.wait(0.2) end
+        while S.Run and isBusy() and os.clock() - busyStart < 10 do task.wait(0.1) end
         if not S.Run or isBusy() then return false, "dihentikan" end
         local pos = t.inst and t.inst.Parent and instPos(t.inst)
         if not pos then return false, reason end
@@ -1585,11 +1583,11 @@ local function pickup(t)
         -- Wajib ada tombol "Steal" dulu, baru diambil
         setStatus("Menunggu tombol Steal...")
         local res = "tombol Steal tidak muncul"
-        local prompt = waitPrompt(pos, 2)
+        local prompt = waitPrompt(pos, 1.2)
         if prompt then
             local before = carriedCount()
             pressPrompt(prompt, holdFor(t))
-            task.wait(0.15)
+            task.wait(0.08)
             if carriedCount() > before then return true end
             -- Tombol masih ada berarti belum terambil, coba lewat remote
             if not stealPrompt(pos) then return true end
@@ -1602,7 +1600,7 @@ local function pickup(t)
         end
         reason = tostring(res)
         setStatus(string.format("Ulang %s (%d/%d): %s", tostring(t.key or "?"), attempt, PICKUP_TRIES, reason))
-        task.wait(0.06)
+        task.wait(0.05)
     end
     return false, reason
 end
@@ -1632,7 +1630,7 @@ local function loot(upTo)
     local list, err = fetchTreasures()
     if not list then
         setStatus("Request failed: " .. tostring(err))
-        task.wait(2)
+        task.wait(0.8)
         return 0
     end
 
@@ -1677,7 +1675,7 @@ local function loot(upTo)
             return banked
         end
         setStatus("No treasures found (" .. #list .. " read). Try Dump Treasures.")
-        task.wait(0.7)
+        task.wait(0.25)
         return 0
     end
 
@@ -1706,7 +1704,7 @@ local function loot(upTo)
         if banked > 0 then
             setStatus("Placing best items...")
             placeAll(banked)
-            task.wait(0.15)
+            task.wait(0.1)
         end
         return banked
     end
@@ -1808,107 +1806,199 @@ local function econTick()
     if S.AutoRebirth then pcall(doRebirth, d) end
 end
 
--- Auto Fuse (baca inventory data, bukan Tool di Backpack)
-local FUSE_DELAY = 1 -- detik antar pengulangan
-local fuseThread = nil
-local fuseMode = 1
-local fuseSkip = {} -- grup yang gagal, dicoba lagi nanti
+-- Auto Fuse
+local FUSE_DELAY = 2.0
+local IGNORE_NAMES = {}
+local fuseToken = 0
 
-local function findTripleGroup()
+local function getFuseItems()
+    local items, seen = {}, {}
+    local function addItem(rawId, key, variant, isFav)
+        if rawId == nil or isFav then return end
+        local sid = tostring(rawId)
+        if seen[sid] then return end
+        local itemKey = tostring(key or "")
+        if itemKey == "" then return end
+        local var = tostring(variant or "Normal")
+        seen[sid] = true
+        table.insert(items, {
+            id = sid,
+            rawId = rawId,
+            key = itemKey,
+            variant = var,
+            name = itemKey .. " (" .. var .. ")",
+        })
+    end
+
+    -- 1. Prioritas: data Replica (PlayerData.Inventory)
+    local d = pData()
+    if d and type(d.Inventory) == "table" then
+        for _, it in pairs(d.Inventory) do
+            if type(it) == "table" and it.UUID and (it.ItemType == nil or it.ItemType == "Treasure") then
+                addItem(it.UUID, it.Key or it.ItemKey or it.Name, it.Variant, it.IsFavorite == true)
+            end
+        end
+    end
+
+    -- 2. Cadangan: Tool Treasure di Backpack & Character
+    local containers = {LP:FindFirstChildOfClass("Backpack"), LP.Character}
+    for _, box in ipairs(containers) do
+        if box then
+            for _, obj in ipairs(box:GetChildren()) do
+                if obj:IsA("Tool") then
+                    local itemKey = obj:GetAttribute("Key")
+                        or obj:GetAttribute("ItemKey")
+                        or obj:GetAttribute("ItemName")
+                        or obj:GetAttribute("Name")
+                        or obj.Name
+                    local isTreasure = (obj:GetAttribute("InventoryItem") == true and obj:GetAttribute("ItemType") == "Treasure")
+                        or (itemKey and TreasureItems[itemKey] ~= nil)
+                    if isTreasure then
+                        local rawId = obj:GetAttribute("UUID")
+                            or obj:GetAttribute("Id")
+                            or obj:GetAttribute("ItemId")
+                        if rawId ~= nil then
+                            addItem(rawId, itemKey, obj:GetAttribute("Variant"), obj:GetAttribute("IsFavorite") == true)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return items
+end
+
+local function findTripleGroups(items)
     local grouped = {}
-    for _, it in ipairs(inventoryItems()) do
-        -- isSellable melewati item Favorite dan Exclusive
-        if it.Key and isSellable(it) then
-            local name = tostring(it.Key) .. " | " .. tostring(it.Variant or "Normal")
-            grouped[name] = grouped[name] or {}
-            table.insert(grouped[name], tostring(it.UUID))
+
+    for _, item in ipairs(items) do
+        local groupId = item.key .. "::" .. item.variant
+        if not IGNORE_NAMES[item.key] and not IGNORE_NAMES[item.name]
+            and os.clock() >= (Blacklist.Fuse[groupId] or 0) then
+            grouped[groupId] = grouped[groupId] or {
+                groupId = groupId,
+                name = item.name,
+                list = {},
+            }
+            table.insert(grouped[groupId].list, item)
         end
     end
-    for name, ids in pairs(grouped) do
-        if #ids >= 3 and os.clock() >= (fuseSkip[name] or 0) then
-            return name, {ids[1], ids[2], ids[3]}
+
+    local candidates = {}
+    for _, g in pairs(grouped) do
+        if #g.list >= 3 then
+            table.insert(candidates, {
+                groupId = g.groupId,
+                name = g.name,
+                count = #g.list,
+                ids = { g.list[1].rawId, g.list[2].rawId, g.list[3].rawId },
+                strIds = { g.list[1].id, g.list[2].id, g.list[3].id },
+            })
         end
     end
-    return nil
+
+    table.sort(candidates, function(a, b)
+        return a.count > b.count
+    end)
+
+    return candidates
 end
 
-local function sendFuse(...)
-    local okType, isEvent = pcall(function() return FuseItems:IsA("RemoteEvent") end)
-    if okType and isEvent then
-        return fire(FuseItems, ...), nil
-    end
-    if FuseItems.InvokeServer then
-        return invoke(FuseItems, ...)
-    end
-    return fire(FuseItems, ...), nil
-end
-
-local function fuseDone(ids)
-    local used = {}
-    for _, id in ipairs(ids) do used[id] = true end
+local function waitFuseChange(beforeCount, strIds, timeout)
     local t0 = os.clock()
     repeat
-        for _, it in ipairs(inventoryItems()) do
-            used[tostring(it.UUID)] = nil
+        local afterItems = getFuseItems()
+        if #afterItems < beforeCount then return true end
+        local present = {}
+        for _, it in ipairs(afterItems) do present[it.id] = true end
+        for _, sid in ipairs(strIds) do
+            if not present[sid] then return true end
         end
-        local left = 0
-        for _ in pairs(used) do left += 1 end
-        if left == 0 then return true end
-        for _, id in ipairs(ids) do used[id] = true end
-        task.wait(0.1)
-    until os.clock() - t0 >= 1
+        task.wait(0.05)
+    until os.clock() - t0 >= timeout
     return false
 end
 
--- Cek ulang: benar kalau ketiga item sudah hilang dari inventory
-local function isGone(ids)
-    local have = {}
-    for _, it in ipairs(inventoryItems()) do have[tostring(it.UUID)] = true end
-    return not (have[ids[1]] or have[ids[2]] or have[ids[3]])
-end
+local function callFuseRemote(ids, strIds, beforeCount)
+    FuseItems = FuseItems or remote("FuseItems")
+    if not FuseItems then return false, "remote FuseItems tidak ditemukan" end
 
-local function fuseOnce()
-    if not pData() then return end
-    local name, ids = findTripleGroup()
-    if not name then return end
-
-    local lastResult
-    for k = 0, 1 do
-        if not S.AutoFuse then return end
-        local mode = (fuseMode - 1 + k) % 2 + 1
-        local ok, result
-        if mode == 1 then
-            ok, result = sendFuse(ids)
-        else
-            ok, result = sendFuse(ids[1], ids[2], ids[3])
-        end
-        lastResult = result
-        fuseDone(ids)
-        if isGone(ids) then
-            fuseMode = mode
-            notify("Auto Fuse", "Berhasil: " .. name)
-            return
-        end
+    local isRF = FuseItems:IsA("RemoteFunction")
+    local isRE = FuseItems:IsA("RemoteEvent")
+    if not isRF and not isRE then
+        return false, "tipe remote tidak didukung: " .. FuseItems.ClassName
     end
-    fuseSkip[name] = os.clock() + 30
-    warn("[AutoFuse] Gagal: " .. name .. " | jawaban server: " .. tostring(lastResult))
-    notify("Auto Fuse", "Gagal: " .. name .. " (" .. tostring(lastResult) .. ")")
+
+    local modes = (S.FuseMode == 2) and {2, 1} or {1, 2}
+    local lastErr = nil
+
+    for _, mode in ipairs(modes) do
+        local ok, res = false, nil
+        if isRF then
+            if mode == 1 then
+                ok, res = invoke(FuseItems, ids)
+            else
+                ok, res = invoke(FuseItems, ids[1], ids[2], ids[3])
+            end
+        else
+            if mode == 1 then
+                ok = fire(FuseItems, ids)
+            else
+                ok = fire(FuseItems, ids[1], ids[2], ids[3])
+            end
+        end
+
+        if waitFuseChange(beforeCount, strIds, 0.35) then
+            S.FuseMode = mode
+            return true, res
+        end
+        if isRF and ok and res == true then
+            S.FuseMode = mode
+            return true, res
+        end
+        lastErr = res ~= nil and tostring(res) or (ok and "item tidak berkurang" or "invoke/fire gagal")
+    end
+
+    return false, lastErr
 end
 
 local function startAutoFuse()
-    if fuseThread then return end
-    if not FuseItems then
-        notify("Auto Fuse", "Remote FuseItems tidak ditemukan")
-        return
-    end
-    fuseThread = true
+    fuseToken += 1
+    local myToken = fuseToken
     Gui:Spawn(function()
-        while Gui.Alive and S.AutoFuse do
-            local ok, err = pcall(fuseOnce)
-            if not ok then warn("[AutoFuse] Error: " .. tostring(err)) end
+        print("[AutoFuse] Aktif (loop " .. FUSE_DELAY .. "s).")
+        while Gui.Alive and S.AutoFuse and fuseToken == myToken do
+            FuseItems = FuseItems or remote("FuseItems")
+            if not FuseItems then
+                warn("[AutoFuse] Remote FuseItems tidak ditemukan.")
+                notify("Auto Fuse", "Remote FuseItems tidak ditemukan")
+                S.AutoFuse = false
+                break
+            end
+
+            if not isBusy() then
+                local allItems = getFuseItems()
+                local groups = findTripleGroups(allItems)
+                if #groups == 0 then
+                    print("[AutoFuse] Belum ada 3 item sama, cek lagi " .. FUSE_DELAY .. "s...")
+                else
+                    local target = groups[1]
+                    print(string.format("[AutoFuse] Fusing %s (x%d -> pakai 3)", target.name, target.count))
+                    local ok, result = callFuseRemote(target.ids, target.strIds, #allItems)
+                    if ok then
+                        print("[AutoFuse] Berhasil:", tostring(result or "OK"))
+                        notify("Auto Fuse", "Berhasil fuse " .. target.name)
+                    else
+                        warn("[AutoFuse] Gagal (" .. target.name .. "):", tostring(result))
+                        Blacklist.Fuse[target.groupId] = os.clock() + 5
+                    end
+                end
+            end
+
             task.wait(FUSE_DELAY)
         end
-        fuseThread = nil
+        print("[AutoFuse] Dihentikan.")
     end)
 end
 
@@ -1916,10 +2006,10 @@ local function cycle()
     local hrp = root()
     if not hrp then
         setStatus("Waiting for character...")
-        task.wait(0.5)
+        task.wait(0.25)
         return
     end
-    if isBusy() then task.wait(0.3) return end
+    if isBusy() then task.wait(0.12) return end
     if not S.BasePos then saveBase(hrp.CFrame) end
     S.MaxStage = stageCount()
     detectWorldDoorReset()
@@ -1948,7 +2038,7 @@ local function start()
                 setStatus("Error: " .. tostring(err))
                 task.wait(0.5)
             end
-            task.wait(0.05)
+            task.wait(0.02)
         end
         loopThread = nil
         setStatus("Idle")
@@ -1972,6 +2062,7 @@ Gui:OnClose(function()
     if hrp then pcall(function() hrp.Anchored = false end) end
     S.Run, S.AutoStage = false, false
     S.AutoArms, S.AutoUpgrades, S.AutoPlot, S.AutoRebirth, S.AutoSell, S.AutoFuse = false, false, false, false, false, false
+    fuseToken += 1
 end)
 
 keep(LP.CharacterAdded, function()
@@ -1983,7 +2074,7 @@ end)
 Gui:CreateSettingsParagraph{
     Title = "Fixed settings",
     Content = "Max Hits = slider | Min Stage = 1 | Max Stage = " .. TOTAL
-        .. " | Capacity = Backpack upgrade | Delay = 0.4 | Hold Time = 0.15 | Sell Wait = 1s"
+        .. " | Capacity = Backpack upgrade | Delay = 0.05 | Hold Time = 0.03 | Sell Wait = 0.1s | Fuse Delay = 2s"
 }
 Gui:CreateSettingsParagraph{
     Title = "Arms info",
@@ -1995,14 +2086,14 @@ Gui:CreateSettingsParagraph{
 }
 Gui:CreateSettingsParagraph{
     Title = "Auto Sell info",
-    Content = "After each farm round: go to base, place best items, wait 1 second, sell the rest, wait until sold, then farm again. Favorites and Exclusive items are never sold."
+    Content = "After each farm round: go to base, place best items, wait 0.1 second, sell the rest, wait until sold, then farm again. Favorites and Exclusive items are never sold."
 }
 Gui:CreateSettingsParagraph{
     Title = "Movement info",
-    Content = "Hold Time = 0.15 (fixed). Farming pauses automatically while Jailed or Ziplining."
+    Content = "Hold Time = 0.03 (fixed). Farming pauses automatically while Jailed or Ziplining."
 }
 
-MainTab:CreateSection({Name = "Auto Farm", Description = "Farm, wait 1 second, sell, then farm again"})
+MainTab:CreateSection({Name = "Auto Farm", Description = "Farm, wait 0.1 second, sell, then farm again"})
 
 MainTab:CreateSlider{
     Name = "Max Hits",
@@ -2027,7 +2118,7 @@ MainTab:CreateToggle{
         elseif S.AutoSell then
             Gui:Spawn(function()
                 returnToBase()
-                waitBanked(10)
+                waitBanked(4)
                 task.wait(S.SellWait)
                 placeBest()
                 sellAndWait()
@@ -2073,13 +2164,15 @@ MainTab:CreateToggle{
 
 MainTab:CreateToggle{
     Name = "Auto Fuse",
-    Description = "Otomatis menggabungkan 3 item yang sama di backpack",
+    Description = "Otomatis menggabungkan 3 item yang sama (loop 2 detik)",
     Flag = "AutoFuse",
     CurrentValue = false,
     Callback = function(v)
         S.AutoFuse = v and true or false
         if S.AutoFuse then
             startAutoFuse()
+        else
+            fuseToken += 1
         end
     end
 }
@@ -2190,7 +2283,7 @@ ToolTab:CreateButton{
     Callback = function()
         Gui:Spawn(function()
             returnToBase()
-            waitBanked(10)
+            waitBanked(4)
             notify("Base", "Banked. Inventory: " .. #inventoryItems())
         end)
     end
