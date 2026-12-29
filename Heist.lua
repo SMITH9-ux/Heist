@@ -585,6 +585,7 @@ local SellItem              = remote("SellItem")
 local SellItems             = remote("SellItems")
 local RequestTeleport       = remote("RequestTeleport")
 local StageTreasuresReset   = remote("StageTreasuresReset")
+local FuseItems             = remote("FuseItems")
 
 local TOTAL = 1
 do
@@ -608,13 +609,12 @@ local DoorCfg = (Config and Config.Doors) or {SwingInterval = 0.5, HitDelay = 0.
 local S = {
     Run = false,
     AutoStage = false,
-    AutoStars = false,
-    SkipSmallStars = true,
     AutoArms = true,
     AutoUpgrades = false,
     AutoPlot = false,
     AutoRebirth = false,
     AutoSell = false,
+    AutoFuse = false,
 
     MaxHits = 100,
     MinStage = 1,
@@ -1405,7 +1405,7 @@ local function standAndBreak(n, hits, force)
     local limit = hits * (DoorCfg.SwingInterval or 0.5) + (DoorCfg.HitDelay or 0.25) + 4
     local t0 = os.clock()
     if force then limit = hits * (DoorCfg.SwingInterval or 0.5) + (DoorCfg.HitDelay or 0.25) + 1.5 end
-    while (S.AutoStage or S.AutoStars) and os.clock() - t0 < limit do
+    while S.AutoStage and os.clock() - t0 < limit do
         if BrokenCount > sig or (not force and isBroken(door, base)) then
             brokenStages[n] = true
             return "broken"
@@ -1419,13 +1419,12 @@ local function standAndBreak(n, hits, force)
     return "timeout"
 end
 
-local secretNew = false -- Secret Room baru muncul
 local grabOpened -- diisi setelah loot
 local function progressStages()
     detectWorldDoorReset()
     local power = armPower()
     local total = stageCount()
-    while (S.AutoStage or S.AutoStars) and S.NextStage <= total do
+    while S.AutoStage and S.NextStage <= total do
         local n = S.NextStage
         if n < S.MinStage then S.NextStage = S.MinStage n = S.NextStage end
         if brokenStages[n] or not doorOf(n) then
@@ -1681,7 +1680,7 @@ local function loot(upTo)
 
     local failed = 0
     for _, t in ipairs(candidates) do
-        if not S.Run or bagFull() or (S.AutoStars and secretNew) then break end
+        if not S.Run or bagFull() then break end
         setStatus(string.format("Getting %s (Stage %s) | tas %d/%d",
             tostring(t.key or "?"), tostring(t.stage), tripCount, bagLimit()))
         local got, reason = pickup(t)
@@ -1806,194 +1805,104 @@ local function econTick()
     if S.AutoRebirth then pcall(doRebirth, d) end
 end
 
--- Secret room & stars
-local starCooldown = {}
-local starCount = 0
-local SecretStarPickup = remote("SecretStarPickup")
-if SecretStarPickup then
-    pcall(function()
-        keep(SecretStarPickup.OnClientEvent, function(...)
-            starCount += 1
-            print("SecretStarPickup:", ...)
-        end)
-    end)
-end
+-- Auto Fuse
+local FUSE_DELAY = 0.8
+local IGNORE_NAMES = {}
+local fuseThread = nil
 
-local function starSpawns()
-    local tower = towerRoot()
-    local rooms = (tower and tower:FindFirstChild("SecretRooms"))
-        or workspace:FindFirstChild("SecretRooms", true)
-    local out = {}
-    if not rooms then return out end
-    for _, d in ipairs(rooms:GetDescendants()) do
-        if d.Name:match("^StarSpawn%d+$") and instPos(d) then table.insert(out, d) end
-    end
-    table.sort(out, function(a, b)
-        local fa = tonumber(a:GetFullName():match("Floor(%d+)")) or 0
-        local fb = tonumber(b:GetFullName():match("Floor(%d+)")) or 0
-        if fa ~= fb then return fa < fb end
-        return a.Name < b.Name
-    end)
-    return out
-end
+local function getFuseItems()
+    local items = {}
+    local backpack = LP:FindFirstChildOfClass("Backpack")
 
-local SMALL_STARS = {[2] = true, [5] = true, [10] = true}
--- "+1K" -> 1000, "+500" -> 500
-local function starNumber(text)
-    local low = string.lower(tostring(text)):gsub(",", "")
-    local n, k = low:match("%+%s*(%d+%.?%d*)%s*(k?)")
-    if not n then n, k = low:match("^%s*x?%s*(%d+%.?%d*)%s*(k?)%s*$") end
-    if not n and (low:find("star") or low:find("bintang")) then n, k = low:match("(%d+%.?%d*)%s*(k?)") end
-    n = tonumber(n)
-    return n and (k == "k" and n * 1000 or n)
-end
+    if backpack then
+        for _, obj in ipairs(backpack:GetChildren()) do
+            if obj:IsA("Tool") then
+                local itemId = obj:GetAttribute("Id")
+                    or obj:GetAttribute("UUID")
+                    or obj:GetAttribute("ItemId")
+                    or obj.Name
+                local itemName = obj:GetAttribute("ItemName")
+                    or obj:GetAttribute("Name")
+                    or obj.Name
 
--- Baca nilai bintang dari tulisan tombol, atribut, atau label di dekatnya
-local function starValue(prompt)
-    local value = starNumber(prompt.ObjectText) or starNumber(prompt.ActionText)
-    if value then return value end
-    for _, obj in ipairs({prompt, prompt.Parent}) do
-        for _, name in ipairs({"Stars", "Amount", "StarAmount", "Value"}) do
-            local n = tonumber(obj:GetAttribute(name))
-            if n then return n end
-        end
-    end
-    for _, d in ipairs(prompt.Parent:GetDescendants()) do
-        if d:IsA("TextLabel") then
-            local n = starNumber(d.Text)
-            if n then return n end
-        end
-    end
-    return nil
-end
-
-local function floorOf(obj)
-    while obj and obj ~= workspace do
-        if obj.Name:match("^Floor%d+$") then return obj end
-        obj = obj.Parent
-    end
-end
-
-local roomPunched = {}
-local function breakRoomDoors(floor)
-    local found = false
-    for _, d in ipairs(floor:GetDescendants()) do
-        if not S.AutoStars then break end
-        -- hanya objek pintu paling luar, bukan bagian di dalamnya
-        if string.find(string.lower(d.Name), "door", 1, true)
-            and not string.find(string.lower(d.Parent.Name), "door", 1, true) then
-            local zone = d:FindFirstChild("Zone", true)
-            local pos = instPos(zone or d)
-            if pos then
-                found = true
-                if os.clock() - (roomPunched[d] or -100) > 30 then
-                    local base = snapshot(d)
-                    local sig = BrokenCount
-                    setStatus("Secret Room: jebol pintu " .. floor.Name)
-                    moveTo(CFrame.new(pos))
-                    -- tunggu paling lama 60 detik per pintu
-                    local limit = math.min(S.MaxHits * (DoorCfg.SwingInterval or 0.5) + (DoorCfg.HitDelay or 0.25) + 2, 60)
-                    local t0 = os.clock()
-                    while S.AutoStars and os.clock() - t0 < limit
-                        and BrokenCount == sig and not isBroken(d, base) do
-                        task.wait(0.2)
-                    end
-                    roomPunched[d] = os.clock()
-                end
+                table.insert(items, {
+                    id = itemId,
+                    name = tostring(itemName),
+                })
             end
         end
     end
-    if not found then setStatus("Pintu tidak ditemukan di " .. floor.Name) end
+
+    return items
 end
 
-local function starPrompt(pos)
-    return stealPrompt(pos)
-end
+local function findTripleGroups(items)
+    local grouped = {}
 
-local function collectStars()
-    secretNew = false
-    local spots = starSpawns()
-
-    -- 1) jebol pintu Floor 1 sampai terakhir
-    local lastFloor = nil
-    for _, spot in ipairs(spots) do
-        if not S.AutoStars then return end
-        local floor = floorOf(spot)
-        if floor and floor ~= lastFloor then
-            lastFloor = floor
-            breakRoomDoors(floor)
+    for _, item in ipairs(items) do
+        if not IGNORE_NAMES[item.name] then
+            grouped[item.name] = grouped[item.name] or {}
+            table.insert(grouped[item.name], item)
         end
     end
 
-    -- 2) urutkan: nilai terbesar dulu (+1K, +500, +250, +100), tidak terbaca terakhir
-    local queue = {}
-    for i, spot in ipairs(spots) do
-        local prompt = starPrompt(instPos(spot))
-        table.insert(queue, {spot = spot, order = i, value = prompt and starValue(prompt)})
+    local candidates = {}
+    for name, list in pairs(grouped) do
+        if #list >= 3 then
+            table.insert(candidates, {
+                name = name,
+                count = #list,
+                ids = { list[1].id, list[2].id, list[3].id },
+            })
+        end
     end
-    table.sort(queue, function(a, b)
-        local va, vb = a.value or 0, b.value or 0
-        if va ~= vb then return va > vb end
-        return a.order < b.order
+
+    table.sort(candidates, function(a, b)
+        return a.count > b.count
     end)
 
-    -- 3) ambil
-    for _, entry in ipairs(queue) do
-        local spot = entry.spot
-        if not S.AutoStars or isBusy() then break end
-        if bagFull() then
-            bankTrip()
-            break
-        end
-        local known = entry.value
-        local skip = S.SkipSmallStars and known and SMALL_STARS[known]
-        if spot.Parent and not skip and os.clock() >= (starCooldown[spot] or 0) then
-            local pos = instPos(spot)
-            local before = starCount
-            local pressedBefore = pressCount
-            setStatus("Mengambil " .. spot.Name .. " | nilai " .. tostring(known or "?"))
-            moveTo(CFrame.new(pos))
-            local prompt = waitPrompt(pos, 2)
-            if prompt then
-                local value = starValue(prompt)
-                setStatus("Bintang: " .. prompt.ObjectText .. " | nilai " .. tostring(value or "tidak terbaca"))
-                if not (S.SkipSmallStars and value and SMALL_STARS[value]) then
-                    pressPrompt(prompt)
-                    task.wait(0.8)
-                end
-            end
-            if starCount > before then notify("Stars", spot.Name .. " terambil") end
-            starCooldown[spot] = os.clock() + 30
-            -- pulang hanya kalau backpack sudah penuh
-            if starCount > before or (pressCount > pressedBefore and not stealPrompt(pos)) then
-                tripCount += 1
-            end
-            if bagFull() then
-                bankTrip()
+    return candidates
+end
+
+local function startAutoFuse()
+    if fuseThread then return end
+    fuseThread = Gui:Spawn(function()
+        print("[AutoFuse] Aktif.")
+        while Gui.Alive and S.AutoFuse do
+            if not FuseItems then
+                warn("[AutoFuse] Remote FuseItems tidak ditemukan.")
+                notify("Auto Fuse", "Remote FuseItems tidak ditemukan")
+                S.AutoFuse = false
                 break
             end
-        end
-    end
-end
 
-Gui:Spawn(function()
-    local seen = false
-    while Gui.Alive do
-        local ok, spots = pcall(starSpawns)
-        local found = ok and #spots > 0
-        if found and not seen then
-            secretNew = true
-            notify("Secret Room", "Muncul di server! " .. #spots .. " titik bintang")
-            setInfo("Secret Room ada (" .. #spots .. " titik bintang)")
-        elseif seen and not found then
-            notify("Secret Room", "Sudah hilang")
-            starCooldown = {}
-            secretNew = false
+            local groups = findTripleGroups(getFuseItems())
+            if #groups == 0 then
+                warn("[AutoFuse] Tidak ada 3 item sama. Menunggu...")
+                task.wait(math.max(FUSE_DELAY, 1.0))
+            else
+                local target = groups[1]
+                print(string.format("[AutoFuse] Fusing %s (x%d -> pakai 3)", target.name, target.count))
+
+                local ok, result = invoke(FuseItems, {
+                    target.ids[1],
+                    target.ids[2],
+                    target.ids[3],
+                })
+
+                if ok then
+                    print("[AutoFuse] Berhasil:", result or "OK")
+                else
+                    warn("[AutoFuse] Error:", result)
+                end
+
+                task.wait(FUSE_DELAY)
+            end
         end
-        seen = found
-        task.wait(1)
-    end
-end)
+        fuseThread = nil
+        print("[AutoFuse] Dihentikan.")
+    end)
+end
 
 local function cycle()
     local hrp = root()
@@ -2011,8 +1920,7 @@ local function cycle()
         if banked > 0 and S.Run then placeAll(banked) end
         return
     end
-    if S.AutoStage or S.AutoStars then progressStages() end
-    if S.AutoStars then collectStars() end
+    if S.AutoStage then progressStages() end
     if S.Run then
         local picked = loot()
         if picked and picked > 0 and S.Run and S.AutoSell then
@@ -2026,7 +1934,7 @@ end
 local function start()
     if loopThread then return end
     loopThread = Gui:Spawn(function()
-        while S.Run or S.AutoStage or S.AutoStars do
+        while S.Run or S.AutoStage do
             local ok, err = pcall(cycle)
             if not ok then
                 setStatus("Error: " .. tostring(err))
@@ -2054,8 +1962,8 @@ Gui:OnClose(function()
     local c = LP.Character
     local hrp = c and c:FindFirstChild("HumanoidRootPart")
     if hrp then pcall(function() hrp.Anchored = false end) end
-    S.Run, S.AutoStage, S.AutoStars = false, false, false
-    S.AutoArms, S.AutoUpgrades, S.AutoPlot, S.AutoRebirth, S.AutoSell = false, false, false, false, false
+    S.Run, S.AutoStage = false, false
+    S.AutoArms, S.AutoUpgrades, S.AutoPlot, S.AutoRebirth, S.AutoSell, S.AutoFuse = false, false, false, false, false, false
 end)
 
 keep(LP.CharacterAdded, function()
@@ -2120,20 +2028,6 @@ MainTab:CreateToggle{
     end
 }
 
-MainTab:CreateToggle{
-    Name = "Auto Stars",
-    Description = "Jebol Stage dan Floor Secret Room, lalu ambil bintang",
-    Flag = "AutoStars",
-    CurrentValue = false,
-    Callback = function(v)
-        S.AutoStars = v and true or false
-        if S.AutoStars then
-            starCooldown = {}
-            start()
-        end
-    end
-}
-
 local rarities, seenRarity = {}, {}
 for _, cfg in pairs(TreasureItems) do
     local r = type(cfg) == "table" and cfg.Rarity and tostring(cfg.Rarity)
@@ -2162,19 +2056,24 @@ if #rarities > 0 then
 end
 
 MainTab:CreateToggle{
-    Name = "Skip Stars +2/+5/+10",
-    Description = "Bintang +2, +5, dan +10 tidak diambil",
-    Flag = "SkipSmallStars",
-    CurrentValue = true,
-    Callback = function(v) S.SkipSmallStars = v and true or false end
-}
-
-MainTab:CreateToggle{
     Name = "Auto Sell",
     Description = "Sells your items after each farm round",
     Flag = "AutoSell",
     CurrentValue = false,
     Callback = function(v) S.AutoSell = v and true or false end
+}
+
+MainTab:CreateToggle{
+    Name = "Auto Fuse",
+    Description = "Otomatis menggabungkan 3 item yang sama di backpack",
+    Flag = "AutoFuse",
+    CurrentValue = false,
+    Callback = function(v)
+        S.AutoFuse = v and true or false
+        if S.AutoFuse then
+            startAutoFuse()
+        end
+    end
 }
 
 MainTab:CreateToggle{
